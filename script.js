@@ -3,6 +3,15 @@ const primaryNav = document.getElementById('primaryNav');
 const header = document.querySelector('.site-header');
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+/* Coalesce ScrollTrigger refreshes: repeated refresh() calls during door
+   changes, load, and reveal setup otherwise force many layout passes. */
+let scrollRefreshTimer = 0;
+const scheduleScrollRefresh = () => {
+  if (!window.ScrollTrigger) return;
+  window.clearTimeout(scrollRefreshTimer);
+  scrollRefreshTimer = window.setTimeout(() => window.ScrollTrigger.refresh(), 120);
+};
+
 if (navToggle && primaryNav) {
   navToggle.addEventListener('click', () => {
     const isOpen = navToggle.getAttribute('aria-expanded') === 'true';
@@ -21,36 +30,17 @@ if (navToggle && primaryNav) {
 }
 
 const projectGrid = document.getElementById('projectGrid');
-const visibleCount = document.getElementById('visible-count');
 const projectDialog = document.querySelector('.project-dialog');
-if (projectGrid) {
-  const cards = [...projectGrid.querySelectorAll('.project-card')];
-  document.querySelectorAll('.project-filter').forEach((filter) => {
-    filter.addEventListener('click', () => {
-      const selected = filter.dataset.filter;
-      document.querySelectorAll('.project-filter').forEach((button) => {
-        const active = button === filter;
-        button.classList.toggle('is-active', active);
-        button.setAttribute('aria-pressed', String(active));
-      });
-      let count = 0;
-      cards.forEach((card) => {
-        const visible = selected === 'all' || card.dataset.categories.split(' ').includes(selected);
-        card.hidden = !visible;
-        if (visible) count += 1;
-      });
-      if (visibleCount) visibleCount.textContent = String(count).padStart(2, '0');
+if (projectGrid && projectDialog) {
+  // Filtering belongs to the door categories now, so the grid only needs to
+  // route its report buttons into the shared dialog.
+  projectGrid.querySelectorAll('.report-link').forEach((button) => {
+    button.addEventListener('click', () => {
+      projectDialog.querySelector('#dialog-title').textContent = button.dataset.title || '';
+      projectDialog.querySelector('#dialog-copy').textContent = button.dataset.report || '';
+      if (!projectDialog.open) projectDialog.showModal();
     });
   });
-  if (projectDialog) {
-    projectGrid.querySelectorAll('.report-link').forEach((button) => {
-      button.addEventListener('click', () => {
-        projectDialog.querySelector('#dialog-title').textContent = button.dataset.title;
-        projectDialog.querySelector('#dialog-copy').textContent = button.dataset.report;
-        projectDialog.showModal();
-      });
-    });
-  }
 }
 
 const updateHeader = () => header?.classList.toggle('scrolled', window.scrollY > 12);
@@ -178,11 +168,28 @@ if (intro && introRoot.classList.contains('intro-on')) {
   const introEvents = new AbortController();
   let introClosed = false;
 
+  const introBackground = [
+    document.querySelector('.skip-link'),
+    document.querySelector('.site-header'),
+    document.getElementById('main'),
+    document.querySelector('.site-footer'),
+    document.querySelector('.scroll-progress-hud')
+  ].filter(Boolean);
+
+  introBackground.forEach((region) => {
+    region.inert = true;
+    region.setAttribute('aria-hidden', 'true');
+  });
+
   const hideIntro = () => {
     intro.hidden = true;
     intro.inert = true;
     introRoot.classList.remove('intro-exit', 'is-fast');
     introRoot.classList.add('intro-done');
+    introBackground.forEach((region) => {
+      region.inert = false;
+      region.removeAttribute('aria-hidden');
+    });
   };
 
   const finishIntro = (fast) => {
@@ -372,11 +379,32 @@ let activeWorkDoor = null;
 let activeWorkFocus = null;
 let doorAnimationToken = 0;
 let autoReturnTimer = 0;
+let doorTimers = [];
 
 const clearAutoReturn = () => {
   if (!autoReturnTimer) return;
   window.clearTimeout(autoReturnTimer);
   autoReturnTimer = 0;
+};
+
+const scheduleDoorTask = (task, delay) => {
+  const id = window.setTimeout(() => {
+    doorTimers = doorTimers.filter((timer) => timer !== id);
+    task();
+  }, delay);
+  doorTimers.push(id);
+  return id;
+};
+
+const cancelDoorTimers = () => {
+  doorTimers.forEach((timer) => window.clearTimeout(timer));
+  doorTimers = [];
+};
+
+const restoreDoorCamera = () => {
+  if (!doorsCamera || !workDoors) return;
+  doorsCamera.style.transition = '';
+  workDoors.classList.remove('is-returning-zoom');
 };
 
 const scrollToWorkTop = (instant = false) => {
@@ -429,6 +457,8 @@ const enterWorkDoor = (door) => {
   if (!category || !doorCategoryData[category]) return;
 
   clearAutoReturn();
+  cancelDoorTimers();
+  restoreDoorCamera();
   const token = ++doorAnimationToken;
   activeWorkDoor = door;
   setShowcaseCategory(category);
@@ -459,20 +489,20 @@ const enterWorkDoor = (door) => {
     const cameraTime = 950;
     const cameraHoldTime = 260;
     swapDelay = doorOpenTime + cameraTime + cameraHoldTime;
-    window.setTimeout(() => {
+    scheduleDoorTask(() => {
       if (token !== doorAnimationToken) return;
       workDoors.classList.add('is-entering');
     }, doorOpenTime);
   }
 
-  window.setTimeout(() => {
+  scheduleDoorTask(() => {
     if (token !== doorAnimationToken) return;
     workDoors.classList.add('is-showcase');
     workDoors.classList.remove('is-entering');
     workDoors.setAttribute('aria-labelledby', 'showcaseTitle');
     doorsCamera.style.transformOrigin = '50% 50%';
     scrollToWorkTop();
-    if (window.ScrollTrigger) window.ScrollTrigger.refresh();
+    scheduleScrollRefresh();
 
     if (doorShowcaseTitle) {
       doorShowcaseTitle.setAttribute('tabindex', '-1');
@@ -486,12 +516,14 @@ const closeWorkDoors = () => {
   if (projectDialog && projectDialog.open) projectDialog.close();
 
   clearAutoReturn();
+  cancelDoorTimers();
+  restoreDoorCamera();
   workDoors.classList.add('is-closing');
   const token = ++doorAnimationToken;
   const delay = prefersReducedMotion ? 0 : 220;
   const returnHold = prefersReducedMotion ? 0 : 260;
 
-  window.setTimeout(() => {
+  scheduleDoorTask(() => {
     if (token !== doorAnimationToken) return;
 
     // Re-enter the stage at the same 3D camera position used for the door,
@@ -506,23 +538,22 @@ const closeWorkDoors = () => {
     workDoors.setAttribute('aria-labelledby', 'work-title');
     scrollToWorkTop(true);
     void doorsCamera.offsetWidth;
-    if (window.ScrollTrigger) window.ScrollTrigger.refresh();
+    scheduleScrollRefresh();
 
-    window.setTimeout(() => {
+    scheduleDoorTask(() => {
       if (token !== doorAnimationToken) return;
-      doorsCamera.style.transition = '';
-      workDoors.classList.remove('is-returning-zoom');
+      restoreDoorCamera();
     }, returnHold);
 
     if (activeWorkDoor) {
       const door = activeWorkDoor;
-      window.setTimeout(() => {
+      scheduleDoorTask(() => {
         if (token === doorAnimationToken) door.classList.remove('is-open');
       }, returnHold + 700);
       door.focus({ preventScroll: true });
     }
 
-    window.setTimeout(() => {
+    scheduleDoorTask(() => {
       if (token !== doorAnimationToken) return;
       workDoors.classList.remove('is-returning');
       doorsCamera.style.transformOrigin = '50% 50%';
@@ -603,12 +634,13 @@ if (workDoors && doorsCamera) {
    ----------------------------------------------------------------------- */
 const SCROLL_MOTION = {
   lerp: 0.08,
-  blurMax: 8,
-  blurMaxMobile: 4,
+  blurMax: 2.4,
+  blurMaxMobile: 1.2,
   skewMax: 2.2,
   skewMaxMobile: 1.2,
   stretchMax: 0.0015,
   velocityNorm: 55,
+  blurThreshold: 0.18,
   damping: 0.14
 };
 
@@ -622,6 +654,7 @@ if (
   const mainEl = document.getElementById('main');
   const htmlEl = document.documentElement;
   const mobileQuery = window.matchMedia('(max-width: 740px)');
+  const finePointerQuery = window.matchMedia('(pointer: fine)');
 
   htmlEl.classList.add('motion-ready');
 
@@ -652,12 +685,18 @@ if (
 
   const applyMotion = () => {
     const mobile = mobileQuery.matches;
-    const maxBlur = mobile ? SCROLL_MOTION.blurMaxMobile : SCROLL_MOTION.blurMax;
+    // Blur on a large root container is expensive; keep it on fine pointers
+    // only and let touch devices glide with just the cheaper shear/scale.
+    const maxBlur = finePointerQuery.matches
+      ? (mobile ? SCROLL_MOTION.blurMaxMobile : SCROLL_MOTION.blurMax)
+      : 0;
     const maxSkew = mobile ? SCROLL_MOTION.skewMaxMobile : SCROLL_MOTION.skewMax;
 
     // Normalise velocity to 0-1, then ease the applied values toward it.
     const speed = Math.min(Math.abs(scrollVelocity) / SCROLL_MOTION.velocityNorm, 1);
-    const targetBlur = speed * maxBlur;
+    // Below the threshold the filter is skipped entirely; rasterising a
+    // full-page blur is far more expensive than the transform beside it.
+    const targetBlur = speed > SCROLL_MOTION.blurThreshold ? speed * maxBlur : 0;
     const targetSkew = Math.sign(scrollVelocity) * speed * maxSkew;
     const targetScale = 1 + speed * SCROLL_MOTION.stretchMax;
 
@@ -673,9 +712,9 @@ if (
     mainEl.classList.toggle('is-motion', moving);
 
     if (moving) {
-      mainEl.style.filter = `blur(${blur.toFixed(2)}px)`;
+      mainEl.style.filter = blur > 0.01 ? `blur(${blur.toFixed(2)}px)` : '';
       mainEl.style.transform = `skewY(${skew.toFixed(2)}deg) scaleY(${scale.toFixed(4)})`;
-    } else if (mainEl.style.filter) {
+    } else if (mainEl.style.filter || mainEl.style.transform) {
       // Drop the layer entirely once we are at rest.
       mainEl.style.filter = '';
       mainEl.style.transform = '';
@@ -709,7 +748,12 @@ if (
   // event so fonts and images have settled before measuring the target.
   const scrollToInitialHash = () => {
     if (!window.location.hash) return;
-    const initialTarget = document.querySelector(window.location.hash);
+    let initialTarget = null;
+    try {
+      initialTarget = document.querySelector(window.location.hash);
+    } catch (error) {
+      initialTarget = null;
+    }
     if (initialTarget) lenis.scrollTo(initialTarget, { immediate: true, force: true });
   };
 
@@ -722,7 +766,7 @@ if (
   }
 
   // Re-measure once fonts/images have settled the layout.
-  window.addEventListener('load', () => ScrollTrigger.refresh());
+  window.addEventListener('load', scheduleScrollRefresh);
 }
 
 /* =========================================================================
@@ -823,7 +867,7 @@ if (!prefersReducedMotion) {
       scrollProgressHud.classList.add('is-scrolling');
       window.clearTimeout(scrollIdleTimer);
       scrollIdleTimer = window.setTimeout(() => {
-        if (progress <= 0.01) scrollProgressHud.classList.remove('is-scrolling');
+        scrollProgressHud.classList.remove('is-scrolling');
       }, 650);
     }
   };
@@ -832,41 +876,69 @@ if (!prefersReducedMotion) {
   updateScrollProgress();
 
   /* ---- 2. Interactive 3D Card Tilt + Specular Spotlight ------------------ */
-  const tiltCardSelector = '.door-card, .education-card, .contact-card, .skills-column, .stat-card, .highlight-item, .door-frame';
+  // .door-frame is excluded: it is part of the door's own 3D state machine.
+  const tiltCardSelector = '.door-card, .education-card, .contact-card, .skills-column, .stat-card, .highlight-item';
+  const tiltingCards = new WeakSet();
 
   if (isFinePointer) {
-    document.addEventListener('pointermove', (e) => {
-      const card = e.target.closest(tiltCardSelector);
-      if (!card) return;
+    const applyTilt = ({ card, x, y }) => {
+      if (!card.isConnected) return;
+      if (card.closest('.work-doors.is-entering, .work-doors.is-closing, .work-doors.is-returning')) return;
 
       const rect = card.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
-      const px = (e.clientX - rect.left) / rect.width;
-      const py = (e.clientY - rect.top) / rect.height;
+      const px = (x - rect.left) / rect.width;
+      const py = (y - rect.top) / rect.height;
 
-      const rotX = (py - 0.5) * -10;
-      const rotY = (px - 0.5) * 12;
+      if (!tiltingCards.has(card)) {
+        tiltingCards.add(card);
+        card.style.transition = 'transform 0s, box-shadow .22s, border-color .22s, background .22s';
+      }
 
-      card.style.transform = `perspective(1000px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) scale3d(1.015, 1.015, 1.015)`;
+      const rotX = (py - 0.5) * -9;
+      const rotY = (px - 0.5) * 11;
+      card.style.transform = `perspective(1000px) rotateX(${rotX.toFixed(2)}deg) rotateY(${rotY.toFixed(2)}deg) scale3d(1.012, 1.012, 1.012)`;
       card.style.setProperty('--spot-x', `${(px * 100).toFixed(1)}%`);
       card.style.setProperty('--spot-y', `${(py * 100).toFixed(1)}%`);
+    };
+
+    let tiltFrame = 0;
+    let tiltSample = null;
+
+    document.addEventListener('pointermove', (e) => {
+      const card = e.target.closest(tiltCardSelector);
+      if (!card) return;
+      tiltSample = { card, x: e.clientX, y: e.clientY };
+      if (tiltFrame) return;
+      tiltFrame = window.requestAnimationFrame(() => {
+        tiltFrame = 0;
+        if (tiltSample) applyTilt(tiltSample);
+      });
     }, { passive: true });
 
     document.addEventListener('pointerout', (e) => {
       const card = e.target.closest(tiltCardSelector);
-      if (!card) return;
+      if (!card || card.contains(e.relatedTarget)) return;
 
-      if (!card.contains(e.relatedTarget)) {
-        card.style.transform = '';
-        card.style.setProperty('--spot-x', '50%');
-        card.style.setProperty('--spot-y', '50%');
+      if (tiltSample && tiltSample.card === card && tiltFrame) {
+        window.cancelAnimationFrame(tiltFrame);
+        tiltFrame = 0;
+        tiltSample = null;
       }
+
+      card.style.transform = '';
+      card.style.setProperty('--spot-x', '50%');
+      card.style.setProperty('--spot-y', '50%');
+      tiltingCards.delete(card);
+      window.requestAnimationFrame(() => {
+        if (!tiltingCards.has(card)) card.style.transition = '';
+      });
     });
   }
 
   /* ---- 3. Magnetic Buttons & Nav CTAs ------------------------------------ */
   if (isFinePointer && window.gsap) {
-    const magneticSelector = '.hero-actions .button, .hero-actions .text-link, .nav-resume, .contact-mail, .brand, .door-report, .door-code, .site-header .nav-resume';
+    const magneticSelector = '.hero-actions .button, .hero-actions .text-link, .nav-resume, .contact-mail, .brand, .door-report, .door-code';
     const magneticElements = document.querySelectorAll(magneticSelector);
 
     magneticElements.forEach((el) => {
@@ -890,9 +962,10 @@ if (!prefersReducedMotion) {
         gsap.to(el, {
           x: 0,
           y: 0,
-          duration: 0.65,
+          duration: 0.55,
           ease: 'elastic.out(1.1, 0.4)',
-          overwrite: 'auto'
+          overwrite: 'auto',
+          onComplete: () => gsap.set(el, { clearProps: 'x,y' })
         });
       });
     });
@@ -910,6 +983,9 @@ if (!prefersReducedMotion) {
     let isCanvasActive = true;
     let lastScrollY = window.scrollY;
     let scrollBoost = 0;
+    let lastDraw = 0;
+    const lowPowerFrame = window.matchMedia('(pointer: coarse), (max-width: 900px)').matches;
+    const frameBudget = lowPowerFrame ? 40 : 26;
 
     window.addEventListener('scroll', () => {
       const delta = window.scrollY - lastScrollY;
@@ -918,7 +994,7 @@ if (!prefersReducedMotion) {
     }, { passive: true });
 
     const resizeCanvas = () => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       width = window.innerWidth;
       height = window.innerHeight;
       canvas.width = width * dpr;
@@ -926,9 +1002,8 @@ if (!prefersReducedMotion) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    const particleCount = window.innerWidth < 768 ? 34 : 64;
-
     const createParticles = () => {
+      const particleCount = window.innerWidth < 768 ? 34 : 64;
       particles = [];
       for (let i = 0; i < particleCount; i++) {
         particles.push({
@@ -956,10 +1031,17 @@ if (!prefersReducedMotion) {
     let nowTime = 0;
     const maxDist = 140;
 
-    const drawConstellation = () => {
+    const drawConstellation = (timestamp = 0) => {
       if (!isCanvasActive) return;
+      if (frameBudget && timestamp && timestamp - lastDraw < frameBudget) {
+        animFrame = requestAnimationFrame(drawConstellation);
+        return;
+      }
+      const elapsed = lastDraw ? Math.min(timestamp - lastDraw, 64) : 16.7;
+      lastDraw = timestamp || performance.now();
+
       ctx.clearRect(0, 0, width, height);
-      nowTime += 0.025;
+      nowTime += elapsed * 0.0015;
       scrollBoost *= 0.92;
 
       for (let i = 0; i < particles.length; i++) {
@@ -1018,13 +1100,14 @@ if (!prefersReducedMotion) {
       animFrame = requestAnimationFrame(drawConstellation);
     };
 
-    drawConstellation();
+    drawConstellation(0);
 
     document.addEventListener('visibilitychange', () => {
       isCanvasActive = !document.hidden;
       if (isCanvasActive) {
         cancelAnimationFrame(animFrame);
-        drawConstellation();
+        lastDraw = 0;
+        drawConstellation(0);
       }
     });
   }
@@ -1063,7 +1146,13 @@ if (!prefersReducedMotion) {
     if (socialLinks.length) gsap.set(socialLinks, { scale: .75, opacity: 0 });
     if (footer) gsap.set(footer, { y: 16, opacity: 0 });
 
+    let contactRevealStarted = false;
+    let contactFallback = 0;
+
     const startContactReveal = () => {
+      if (contactRevealStarted) return;
+      contactRevealStarted = true;
+      window.clearTimeout(contactFallback);
       if (head) {
         gsap.timeline({
           scrollTrigger: { trigger: head, start: 'top 82%', once: true },
@@ -1105,9 +1194,12 @@ if (!prefersReducedMotion) {
         });
       }
 
-      ScrollTrigger.refresh();
+      scheduleScrollRefresh();
     };
 
+    // If `load` never fires (blocked asset, long-lived connection), still
+    // reveal the section instead of leaving it hidden forever.
+    contactFallback = window.setTimeout(startContactReveal, 2500);
     if (document.readyState === 'complete') {
       startContactReveal();
     } else {
@@ -1316,18 +1408,8 @@ if (!prefersReducedMotion) {
       });
     }
 
-    /* -- Contact: Ambient diamonds parallax drift on scroll ------------------ */
-    document.querySelectorAll('.contact-diamond').forEach((diamond, i) => {
-      gsap.to(diamond, {
-        y: (i % 2 === 0 ? -36 : 36),
-        scrollTrigger: {
-          trigger: '#contact',
-          start: 'top bottom',
-          end: 'bottom top',
-          scrub: 1.6
-        }
-      });
-    });
+    /* -- Contact: the diamond drift is owned by its CSS keyframes, so no
+       competing transform tween is created here. --------------------------- */
   }
 }
 
@@ -1341,7 +1423,7 @@ if (!prefersReducedMotion) {
    GSAP + ScrollTrigger; the panel uses a short CSS transition plus a small
    GSAP content stagger.
    ========================================================================= */
-if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
+if (document.getElementById('skills')) {
   const skillsSection = document.getElementById('skills');
   const skillsHeading = skillsSection.querySelector('.skills-heading');
   const skillsEyebrow = skillsSection.querySelector('.skills-heading .eyebrow');
@@ -1412,6 +1494,26 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
   let popupOpen = false;
   let activeBadge = null;
   let isPinned = false;
+  let pinnedBadge = null;
+  let repositionFrame = 0;
+  let hoverCloseTimer = 0;
+
+  /* A short grace period keeps the panel from flickering while the pointer
+     travels between neighbouring badges. */
+  const cancelHoverClose = () => {
+    if (!hoverCloseTimer) return;
+    window.clearTimeout(hoverCloseTimer);
+    hoverCloseTimer = 0;
+  };
+
+  const scheduleHoverClose = () => {
+    cancelHoverClose();
+    if (isPinned) return;
+    hoverCloseTimer = window.setTimeout(() => {
+      hoverCloseTimer = 0;
+      if (!isPinned) closePopup();
+    }, 150);
+  };
 
   function getPopup() {
     if (skillPopup) return skillPopup;
@@ -1423,7 +1525,11 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
     skillPopup.setAttribute('aria-labelledby', 'skillPopupName');
     skillPopup.setAttribute('tabindex', '-1');
     skillPopup.innerHTML = '<button type="button" class="skill-popup-close" aria-label="Close skill details">&times;</button><p class="skill-popup-category"></p><h3 class="skill-popup-name" id="skillPopupName"></h3><p class="skill-popup-caption"></p><div class="skill-popup-projects"></div>';
+    skillPopup.setAttribute('data-lenis-prevent', '');
     skillPopup.querySelector('.skill-popup-close').addEventListener('click', () => closePopup(true));
+    skillPopup.addEventListener('click', (event) => {
+      if (event.target.closest('.skill-popup-project')) closePopup(true);
+    });
     document.body.append(skillPopup);
     return skillPopup;
   }
@@ -1463,11 +1569,12 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
     return accent || '#79c8c0';
   }
 
-  function setSelectedBadge(badge) {
+  function updateBadgeStates(previewBadge) {
     skillBadges.forEach((button) => {
-      const active = button === badge;
-      button.classList.toggle('is-active', active);
-      button.setAttribute('aria-pressed', String(active));
+      // Visual preview follows the pointer; pressed semantics follow the
+      // explicit click that pins the popup open.
+      button.classList.toggle('is-active', button === previewBadge);
+      button.setAttribute('aria-pressed', String(button === pinnedBadge));
     });
   }
 
@@ -1514,6 +1621,7 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
   function openPopup(badge, pinned = false) {
     if (!badge) return;
     const popup = getPopup();
+    cancelHoverClose();
 
     if (activeBadge === badge && popupOpen && isPinned === pinned) return;
 
@@ -1527,13 +1635,17 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
     popup.querySelector('.skill-popup-name').textContent = name;
     setPopupContent(entry, pinned);
     positionPopup(badge);
-    setSelectedBadge(badge);
+    if (pinned) pinnedBadge = badge;
+    updateBadgeStates(badge);
     activeBadge = badge;
     popupOpen = true;
     popup.setAttribute('aria-hidden', 'false');
+    // Hover previews stay out of the tab/AT tree and never take the pointer;
+    // only a pinned panel is interactive and pulls focus into itself.
+    popup.inert = !pinned;
     if (pinned) popup.focus({ preventScroll: true });
 
-    if (!prefersReducedMotion) {
+    if (!prefersReducedMotion && window.gsap) {
       const newContent = popup.querySelectorAll('.skill-popup-project, .skill-popup-note');
       gsap.fromTo(popup.querySelector('.skill-popup-name'), { y: 6, opacity: 0 }, { y: 0, opacity: 1, duration: .24, ease: 'power2.out', overwrite: true });
       if (newContent.length) {
@@ -1544,14 +1656,18 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
 
   function closePopup(returnFocus = false) {
     if (!popupOpen) return;
+    cancelHoverClose();
     const focusTarget = activeBadge;
+    const hadFocus = !!skillPopup && skillPopup.contains(document.activeElement);
     popupOpen = false;
     isPinned = false;
     activeBadge = null;
+    pinnedBadge = null;
     skillPopup.classList.remove('is-hover-preview');
     skillPopup.setAttribute('aria-hidden', 'true');
-    setSelectedBadge(null);
-    if (returnFocus && focusTarget) focusTarget.focus({ preventScroll: true });
+    skillPopup.inert = true;
+    updateBadgeStates(null);
+    if ((returnFocus || hadFocus) && focusTarget) focusTarget.focus({ preventScroll: true });
   }
 
   skillBadges.forEach((badge) => {
@@ -1564,18 +1680,33 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
       }
     });
     if (canHover) {
-      badge.addEventListener('pointerenter', () => openPopup(badge, false));
+      badge.addEventListener('pointerenter', () => {
+        cancelHoverClose();
+        // A pinned panel keeps its own content until it is dismissed.
+        if (isPinned) return;
+        openPopup(badge, false);
+      });
       badge.addEventListener('pointerleave', () => {
-        if (!isPinned && activeBadge === badge) closePopup();
+        if (isPinned) return;
+        scheduleHoverClose();
       });
     }
   });
 
-  if (canHover) {
-    window.addEventListener('scroll', () => {
-      if (popupOpen && !isPinned) closePopup();
-    }, { passive: true });
-  }
+  const queuePinnedReposition = () => {
+    if (!popupOpen || !isPinned || !activeBadge || repositionFrame) return;
+    repositionFrame = window.requestAnimationFrame(() => {
+      repositionFrame = 0;
+      if (popupOpen && isPinned && activeBadge) positionPopup(activeBadge);
+    });
+  };
+
+  window.addEventListener('scroll', () => {
+    if (!popupOpen) return;
+    if (isPinned) queuePinnedReposition();
+    else if (canHover) closePopup();
+  }, { passive: true });
+  window.addEventListener('resize', queuePinnedReposition, { passive: true });
 
   document.addEventListener('pointerdown', (event) => {
     if (!popupOpen) return;
@@ -1590,28 +1721,32 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
     if (event.key === 'Escape' && popupOpen) closePopup(true);
   });
 
-  gsap.set(skillsHeading, { y: 28, opacity: 0 });
-  gsap.set(skillsEyebrow, { scale: .72, opacity: 0, transformOrigin: 'left center' });
-  gsap.set(skillsColumns, { y: 32, opacity: 0 });
-  gsap.set(matrixBadges, { y: 12, opacity: 0 });
-  gsap.set(skillsToolkit, { y: 20, opacity: 0 });
-  gsap.set(toolBadges, { y: 10, opacity: 0 });
+  // Interaction above works with or without GSAP. The reveal is enhancement
+  // only, so a CDN failure cannot make the badges inert or hide the section.
+  if (window.gsap && window.ScrollTrigger) {
+    gsap.set(skillsHeading, { y: 28, opacity: 0 });
+    gsap.set(skillsEyebrow, { scale: .72, opacity: 0, transformOrigin: 'left center' });
+    gsap.set(skillsColumns, { y: 32, opacity: 0 });
+    gsap.set(matrixBadges, { y: 12, opacity: 0 });
+    gsap.set(skillsToolkit, { y: 20, opacity: 0 });
+    gsap.set(toolBadges, { y: 10, opacity: 0 });
 
-  if (!prefersReducedMotion) {
-    const reveal = gsap.timeline({
-      scrollTrigger: { trigger: skillsSection, start: 'top 76%', once: true },
-      defaults: { ease: 'power3.out' }
-    });
-    reveal
-      .to(skillsHeading, { y: 0, opacity: 1, duration: .8 })
-      .to(skillsEyebrow, { scale: 1, opacity: 1, duration: .9, ease: 'power4.out' }, 0)
-      .to(skillsColumns, { y: 0, opacity: 1, duration: .8, stagger: .1 }, .14)
-      .to(matrixBadges, { y: 0, opacity: 1, duration: .45, stagger: .018 }, .40)
-      .to(skillsToolkit, { y: 0, opacity: 1, duration: .6 }, .60)
-      .to(toolBadges, { y: 0, opacity: 1, duration: .4, stagger: .018 }, .72);
-  } else {
-    gsap.set([skillsHeading, skillsColumns, matrixBadges, skillsToolkit, toolBadges], { y: 0, opacity: 1 });
-    gsap.set(skillsEyebrow, { scale: 1, opacity: 1 });
+    if (!prefersReducedMotion) {
+      const reveal = gsap.timeline({
+        scrollTrigger: { trigger: skillsSection, start: 'top 76%', once: true },
+        defaults: { ease: 'power3.out' }
+      });
+      reveal
+        .to(skillsHeading, { y: 0, opacity: 1, duration: .8 })
+        .to(skillsEyebrow, { scale: 1, opacity: 1, duration: .9, ease: 'power4.out' }, 0)
+        .to(skillsColumns, { y: 0, opacity: 1, duration: .8, stagger: .1 }, .14)
+        .to(matrixBadges, { y: 0, opacity: 1, duration: .45, stagger: .018, clearProps: 'transform' }, .40)
+        .to(skillsToolkit, { y: 0, opacity: 1, duration: .6 }, .60)
+        .to(toolBadges, { y: 0, opacity: 1, duration: .4, stagger: .018, clearProps: 'transform' }, .72);
+    } else {
+      gsap.set([skillsHeading, skillsColumns, matrixBadges, skillsToolkit, toolBadges], { y: 0, opacity: 1 });
+      gsap.set(skillsEyebrow, { scale: 1, opacity: 1 });
+    }
   }
 }
 
@@ -1680,7 +1815,8 @@ if (window.gsap && window.ScrollTrigger && !prefersReducedMotion) {
         trigger: section,
         start: 'top 82%',
         end: 'bottom 10%',
-        toggleActions: 'play pause resume pause'
+        toggleActions: 'play pause resume pause',
+        onToggle: (self) => lane.classList.toggle('is-parked', !self.isActive)
       }
     });
 
