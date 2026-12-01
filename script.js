@@ -1354,7 +1354,7 @@ if (window.gsap && window.ScrollTrigger && document.getElementById('skills')) {
   const projectRegistry = {
     passwordAnalyzer: { name: 'Password Analyzer', href: 'https://github.com/koyelkar24/passwordAnalyser' },
     careerAssistant: { name: 'Career Assistant', href: 'https://github.com/koyelkar24/Career-Assistant' },
-    jArcVideo: { name: 'J.A.R.V.I.S. Video Summarizer', href: 'https://github.com/koyelkar24/summarization_dashboard' },
+    jArcVideo: { name: 'summarization_dashboard', href: 'https://github.com/koyelkar24/summarization_dashboard' },
     deepfake: { name: 'Deepfake Image Tampering Detector', href: 'https://github.com/arkap1502/Deepfake-Image-Tampering-Detector' },
     secureVault: { name: 'Secure Vault System', href: 'https://github.com/dipanjann804-svg/Secure-Vault-System' },
     textEncryption: { name: 'Text Encryption Tool', href: 'https://github.com/koyelkar24/text_encryption' }
